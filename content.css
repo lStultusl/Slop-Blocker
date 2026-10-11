@@ -2,4 +2,4 @@
 /* display: none - completely removes the pins from the page
 or filter: blur(30px); - Adds a blur to the images
 !important - overrides Pinterest native styles */
-.ai-blocked { display: none !important; } 
+.ai-blocked { filter: blur(30px) !important; } 
