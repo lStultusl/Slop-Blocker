@@ -1,0 +1,12 @@
+{
+    "manifest_version": 3,
+    "name": "Pinterest Slop Blocker",
+    "version": "0.1.0",
+    "permissions": ["Storage"],
+    "content_scripts": [{
+        "matches": ["*://*.pintrest.com/*"],
+        "js": ["content.js"],
+        "css": ["content.css"],
+        "run_at": "document_idle"
+    }]
+}

@@ -1,0 +1,5 @@
+
+/* display: none - completely removes the pins from the page
+or filter: blur(30px); - Adds a blur to the images
+!important - overrides Pintrest native styles */
+.ai-blocked { display: none !important; } 
