@@ -1,6 +1,6 @@
 const PIN_SELECTOR = '[data-test-id="pin"], [data-grid-item="true"]';
 
-/* Determines if a pin was influenced by AI based off pintrest native AI labels */
+/* Determines if a pin was influenced by AI based off pinterest native AI labels */
 function looksAI(pin) {
     return /ai modified|ai generated/i.test(pin.innerText || "");
 }

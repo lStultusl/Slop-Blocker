@@ -4,7 +4,7 @@
     "version": "0.1.0",
     "permissions": ["Storage"],
     "content_scripts": [{
-        "matches": ["*://*.pintrest.com/*"],
+        "matches": ["*://*.pinterest.com/*"],
         "js": ["content.js"],
         "css": ["content.css"],
         "run_at": "document_idle"
