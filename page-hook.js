@@ -3,8 +3,14 @@
   const AI_TYPES = new Set([11, 12, 16, 17, 18]);
   const DEBUG = true;
 
+  // if this prints true, Opera ignored "world": "MAIN" and the hook can't see Pinterest's requests
+  console.log("[pin-ai-blocker] hook loaded | isolated world:", !!(globalThis.chrome?.runtime?.id));
+
   function handle(text, url) {
     if (!text || (text[0] !== "{" && text[0] !== "[")) return;
+    const res = (url || "").match(/resource\/(\w+)\//)?.[1];
+    if (DEBUG) console.log("[pin-ai-blocker] json from", res, "| has field:", text.includes("digital_media_source_type"));
+
     let data;
     try { data = JSON.parse(text); } catch { return; }
 
@@ -20,10 +26,7 @@
       for (const k in n) walk(n[k]);
     })(data);
 
-    if (DEBUG && seen) {
-      const res = (url || "").match(/resource\/(\w+)\//)?.[1];
-      console.log("[pin-ai-blocker]", res, "| pins with field:", seen, "| flagged:", flagged);
-    }
+    if (DEBUG && seen) console.log("[pin-ai-blocker]", res, "| pins with field:", seen, "| flagged:", flagged);
     if (flagged.length) window.postMessage({ source: "pin-ai-blocker", ids: flagged }, "*");
   }
 
