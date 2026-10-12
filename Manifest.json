@@ -1,12 +1,19 @@
 {
-    "manifest_version": 3,
-    "name": "Pinterest Slop Blocker",
-    "version": "0.1.0",
-    "permissions": ["storage"],
-    "content_scripts": [{
-        "matches": ["*://*.pinterest.com/*"],
-        "js": ["content.js"],
-        "css": ["content.css"],
-        "run_at": "document_idle"
-    }]
+  "manifest_version": 3,
+  "name": "Pinterest Slop Blocker",
+  "version": "0.2.0",
+  "content_scripts": [
+    {
+      "matches": ["*://*.pinterest.com/*"],
+      "js": ["page-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["*://*.pinterest.com/*"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
 }
