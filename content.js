@@ -5,10 +5,19 @@ const idFrom = s => (s || "").match(/\/pin\/(\d+)/)?.[1];
 const flagged = new Set();
 
 // hide one tile if its pin is flagged (never the pin that's currently open)
+let relayoutTimer;
+function relayout() {
+  clearTimeout(relayoutTimer);
+  relayoutTimer = setTimeout(() => window.dispatchEvent(new Event("resize")), 200);
+}
+
 function tag(a) {
   const id = idFrom(a.getAttribute("href"));
   if (!id || !flagged.has(id) || id === idFrom(location.pathname)) return;
-  (a.closest(PIN_SELECTOR) || a).classList.add("ai-blocked");
+  const tile = a.closest(PIN_SELECTOR) || a;
+  if (tile.classList.contains("ai-blocked")) return;
+  tile.classList.add("ai-blocked");
+  relayout();
 }
 
 // new flagged IDs: look up only their tiles instead of scanning the whole page
@@ -48,6 +57,7 @@ function flush() {
   pending.clear();
 }
 
+// Checks newly loaded tiles for flagged IDs.
 new MutationObserver(muts => {
   if (!flagged.size) return;
   for (const m of muts) for (const n of m.addedNodes) if (n.nodeType === 1) pending.add(n);
