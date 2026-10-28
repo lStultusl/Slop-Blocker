@@ -1,126 +1,145 @@
+// Runs inside Pinterest's own page (MAIN), before any of its scripts.
+// Rremoves AI pins and ads from the data Pinterest receives, so they don't render.
+
 (() => {
-  // values Pinterest labels "AI modified" (from the lookup in its closeup code)
-  const AI_TYPES = new Set([11, 12, 16, 17, 18]);
+  // Config
   const FIELD = "digital_media_source_type";
-  const DEBUG = true; // only logs when flagged pins are actually removed
-  const origParse = JSON.parse;
-  const known = new Set();
-  const BLOCK_PROMOTED = true; // also remove promoted pins (ads) from the data
 
-  // Removes both AI-modified and promoted pins from the data before it is loaded.
-  const isAI = n => n && typeof n === "object" && n.id &&
-  (AI_TYPES.has(n[FIELD]) || (BLOCK_PROMOTED && n.is_promoted === true));
+  // The values Pinterest labels "AI modified"
+  const AI_TYPES = new Set([11, 12, 16, 17, 18]);
+  // Also drop promoted pins
+  const REMOVE_ADS = true;
 
-  function announce(ids) {
-    const fresh = ids.filter(id => !known.has(id));
-    fresh.forEach(id => known.add(id));
-    if (fresh.length) window.postMessage({ source: "pin-ai-blocker", ids: fresh }, "*");
+  // Hook to content.js telling it what IDs were removed
+  const MSG_REMOVED = "pin-ai-blocker";
+  // Content.js to hook to ensure it blocks pins upon loading.
+  const MSG_READY = "pin-ai-blocker-ready";
+  
+  // Saved, because JSON.parse is replaced below
+  const realParse = JSON.parse;
+  const removedIds = new Set();
+
+  // Decides what to remove.
+  function shouldRemove(pin) {
+    if (!pin || typeof pin !== "object" || !pin.id) return false;
+    return AI_TYPES.has(pin[FIELD]) || (REMOVE_ADS && pin.is_promoted === true);
   }
 
-  // find flagged pins without changing anything
-  function collect(root) {
-    const found = [];
-    (function walk(n) {
-      if (!n || typeof n !== "object") return;
-      if (Array.isArray(n)) { n.forEach(walk); return; }
-      if (isAI(n)) found.push(String(n.id));
-      for (const k in n) walk(n[k]);
-    })(root);
-    return found;
-  }
+  // Removing pins
+  // Walks any JSON structure. A matching pin inside a list is deleted from the list.
+  // A matching pin outside a list (such as the one you opened) is only recorded.
+  function strip(node, found) {
+    if (!node || typeof node !== "object") return;
 
-  // remove flagged pins from every array, in place
-  function strip(root) {
-    (function walk(n) {
-      if (!n || typeof n !== "object") return;
-      if (Array.isArray(n)) {
-        for (let i = n.length - 1; i >= 0; i--) {
-          if (isAI(n[i])) n.splice(i, 1);
-          else walk(n[i]);
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) {
+        if (shouldRemove(node[i])) {
+          found.push(String(node[i].id));
+          node.splice(i, 1);
+        } else {
+          strip(node[i], found);
         }
-        return;
       }
-      for (const k in n) walk(n[k]);
-    })(root);
+      return;
+    }
+
+    if (shouldRemove(node)) found.push(String(node.id));
+    for (const key in node) strip(node[key], found);
   }
 
-  // returns true if the object contained flagged pins (which are now removed)
-  function filter(obj, src) {
-    const ids = collect(obj);
-    if (!ids.length) return false;
-    strip(obj);
-    announce(ids);
-    if (DEBUG) console.log("[pin-ai-blocker] removed", ids.length, "flagged pins via", src);
-    return true;
+  // Cleans a parsed response in place. Returns true if it found anything.
+  function clean(data) {
+    const found = [];
+    strip(data, found);
+    announce(found);
+    return found.length > 0;
   }
 
-  // 1. anything Pinterest parses with JSON.parse (the embedded first batch)
+  // Tells content.js about IDs it hasn't heard yet.
+  function announce(ids) {
+    const fresh = ids.filter(id => !removedIds.has(id));
+    fresh.forEach(id => removedIds.add(id));
+    if (fresh.length) window.postMessage({ source: MSG_REMOVED, ids: fresh }, "*");
+  }
+
+  // Hook 1: JSON.parse
+  // Catches the first batch of pins, which is embedded in the page and parsed by Pinterest's code.
   JSON.parse = function (text, reviver) {
-    const out = origParse.call(this, text, reviver);
-    try { if (typeof text === "string" && text.includes(FIELD)) filter(out, "JSON.parse"); } catch {}
-    return out;
+    const data = realParse.call(this, text, reviver);
+    try { if (typeof text === "string" && text.includes(FIELD)) clean(data); } catch {}
+    return data;
   };
 
-  // 2. XHR responses, whether Pinterest reads them as text or as parsed JSON
-  function patchXhr(prop) {
-    const desc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, prop);
-    const cache = new WeakMap();
+  // Hook 2: XMLHttpRequest
+  // Later batches (as you scroll) arrive as XHR responses.
+  // Pinterest reads either .response or .responseText, so both are patched.
+  function hookXhrProperty(prop) {
+    const original = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, prop);
+    const processed = new WeakMap(); // each request is only cleaned once
+
     Object.defineProperty(XMLHttpRequest.prototype, prop, {
       configurable: true,
-      enumerable: desc.enumerable,
+      enumerable: original.enumerable,
       get() {
-        const val = desc.get.call(this);
+        const value = original.get.call(this);
         try {
-          if (this.readyState !== 4 || !this.responseURL.includes("/resource/")) return val;
-          if (cache.has(this)) return cache.get(this);
-          let out = val;
-          if (typeof val === "string") {
-            if (val.includes(FIELD)) {
-              const obj = origParse(val);
-              if (filter(obj, "xhr")) out = JSON.stringify(obj);
-            }
-          } else if (this.responseType === "json" && val && typeof val === "object") {
-            filter(val, "xhr"); // already-parsed JSON, changed in place
+          const isPinterestApi = this.readyState === 4 && this.responseURL.includes("/resource/");
+          if (!isPinterestApi) return value;
+          if (processed.has(this)) return processed.get(this);
+
+          let result = value;
+          if (typeof value === "string" && value.includes(FIELD)) {
+            const data = realParse(value);
+            if (clean(data)) result = JSON.stringify(data);
+          } else if (this.responseType === "json" && value && typeof value === "object") {
+            // already parsed, so it's edited in place
+            clean(value);
           }
-          cache.set(this, out);
-          return out;
-        } catch { return val; }
+          processed.set(this, result);
+          return result;
+        } catch {
+          // on any problem, hand back the original
+          return value;
+        }
       }
     });
   }
-  patchXhr("response");
-  patchXhr("responseText");
+  hookXhrProperty("response");
+  hookXhrProperty("responseText");
 
-  // 3. fetch: strip flagged pins and return a rewritten copy of the response
-  const origFetch = window.fetch;
+  // Hook 3: fetch
+  // Same idea for fetch: return a rewritten copy of the response.
+  const realFetch = window.fetch;
   window.fetch = async function (...args) {
-    const res = await origFetch.apply(this, args);
+    const response = await realFetch.apply(this, args);
     try {
-      if (!res.url.includes("/resource/")) return res;
-      const text = await res.clone().text();
-      if (!text.includes(FIELD)) return res;
-      const obj = origParse(text);
-      if (!filter(obj, "fetch")) return res;
+      if (!response.url.includes("/resource/")) return response;
+      const text = await response.clone().text();
+      if (!text.includes(FIELD)) return response;
 
-      const headers = new Headers(res.headers);
-      headers.delete("content-length");
+      const data = realParse(text);
+      if (!clean(data)) return response;
+
+      const headers = new Headers(response.headers);
+      headers.delete("content-length"); // the body size changed
       headers.delete("content-encoding");
-      const out = new Response(JSON.stringify(obj), {
-        status: res.status,
-        statusText: res.statusText,
+      const rewritten = new Response(JSON.stringify(data), {
+        status: response.status,
+        statusText: response.statusText,
         headers
       });
-      Object.defineProperty(out, "url", { value: res.url });
-      return out;
+      Object.defineProperty(rewritten, "url", { value: response.url });
+      return rewritten;
     } catch {
-      return res; // on any problem, hand back the untouched original
+      return response;
     }
   };
 
-  // content.js loads after this script, so it asks for anything it missed
-  window.addEventListener("message", e => {
-    if (e.source === window && e.data?.source === "pin-ai-blocker-ready" && known.size) {
-      window.postMessage({ source: "pin-ai-blocker", ids: [...known] }, "*");
+  // Handshake with content.js
+  // content.js loads later than this script, so it asks for any IDs it missed.
+  window.addEventListener("message", event => {
+    if (event.source === window && event.data?.source === MSG_READY && removedIds.size) {
+      window.postMessage({ source: MSG_REMOVED, ids: [...removedIds] }, "*");
     }
   });
 })();

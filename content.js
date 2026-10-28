@@ -1,73 +1,61 @@
+// Runs in the extension's isolated world, once the page has loaded.
+// Job: hide any tiles for pins the hook removed that still show up in the grid.
+// It only sees the DOM, so it learns which pins to hide from page-hook.js via postMessage.
+
 const PIN_SELECTOR = '[data-test-id="pin"], [data-grid-item="true"]';
-const AI_TYPES = new Set([11, 12, 16, 17, 18]);
-const LINK = 'a[href*="/pin/"]';
-const idFrom = s => (s || "").match(/\/pin\/(\d+)/)?.[1];
-const flagged = new Set();
+const PIN_LINK = 'a[href*="/pin/"]';
+const MSG_REMOVED = "pin-ai-blocker";
+const MSG_READY = "pin-ai-blocker-ready";
 
-// hide one tile if its pin is flagged (never the pin that's currently open)
-let relayoutTimer;
-function relayout() {
-  clearTimeout(relayoutTimer);
-  relayoutTimer = setTimeout(() => window.dispatchEvent(new Event("resize")), 200);
+const flaggedIds = new Set();
+
+const pinIdFromUrl = url => (url || "").match(/\/pin\/(\d+)/)?.[1];
+
+// Hides the tile for one pin link, if that pin is flagged (never the pin you have open).
+function hideIfFlagged(link) {
+  const id = pinIdFromUrl(link.getAttribute("href"));
+  const isOpenPin = id === pinIdFromUrl(location.pathname);
+  if (!id || isOpenPin || !flaggedIds.has(id)) return;
+  (link.closest(PIN_SELECTOR) || link).classList.add("ai-blocked");
 }
 
-function tag(a) {
-  const id = idFrom(a.getAttribute("href"));
-  if (!id || !flagged.has(id) || id === idFrom(location.pathname)) return;
-  const tile = a.closest(PIN_SELECTOR) || a;
-  if (tile.classList.contains("ai-blocked")) return;
-  tile.classList.add("ai-blocked");
-  relayout();
-}
-
-// new flagged IDs: look up only their tiles instead of scanning the whole page
-function addIds(ids) {
-  ids.forEach(id => {
-    flagged.add(String(id));
-    document.querySelectorAll(`a[href*="/pin/${id}"]`).forEach(tag);
-  });
-}
-
-// first batch of pins is embedded in the page, not fetched
-function readInitialProps() {
-  const el = document.getElementById("__PWS_INITIAL_PROPS__");
-  if (!el || !el.textContent.includes("digital_media_source_type")) return;
-  try {
-    const found = [];
-    (function walk(n) {
-      if (!n || typeof n !== "object") return;
-      if (Array.isArray(n)) { n.forEach(walk); return; }
-      if (n.id && AI_TYPES.has(n.digital_media_source_type)) found.push(String(n.id));
-      for (const k in n) walk(n[k]);
-    })(JSON.parse(el.textContent));
-    addIds(found);
-  } catch {}
-}
-
-// tiles that appear after their ID is already flagged: check only the added nodes
-const pending = new Set();
-let queued = false;
-
-function flush() {
-  queued = false;
-  for (const n of pending) {
-    if (n.matches?.(LINK)) tag(n);
-    n.querySelectorAll?.(LINK).forEach(tag);
+// A new batch of flagged IDs arrived: look up just their tiles.
+function onFlaggedIds(ids) {
+  for (const id of ids) {
+    flaggedIds.add(String(id));
+    document.querySelectorAll(`a[href*="/pin/${id}"]`).forEach(hideIfFlagged);
   }
-  pending.clear();
 }
 
-// Checks newly loaded tiles for flagged IDs.
-new MutationObserver(muts => {
-  if (!flagged.size) return;
-  for (const m of muts) for (const n of m.addedNodes) if (n.nodeType === 1) pending.add(n);
-  if (!queued) { queued = true; requestAnimationFrame(flush); }
+// Tiles that appear later: check only the newly added nodes, once per frame, so scrolling stays smooth.
+const addedNodes = new Set();
+let checkScheduled = false;
+
+function checkAddedNodes() {
+  checkScheduled = false;
+  for (const node of addedNodes) {
+    if (node.matches?.(PIN_LINK)) hideIfFlagged(node);
+    node.querySelectorAll?.(PIN_LINK).forEach(hideIfFlagged);
+  }
+  addedNodes.clear();
+}
+
+new MutationObserver(mutations => {
+  if (!flaggedIds.size) return;
+  for (const mutation of mutations) {
+    for (const node of mutation.addedNodes) {
+      if (node.nodeType === 1) addedNodes.add(node);
+    }
+  }
+  if (!checkScheduled) {
+    checkScheduled = true;
+    requestAnimationFrame(checkAddedNodes);
+  }
 }).observe(document.body, { childList: true, subtree: true });
 
-window.addEventListener("message", e => {
-  if (e.source !== window || e.data?.source !== "pin-ai-blocker") return;
-  addIds(e.data.ids);
+window.addEventListener("message", event => {
+  if (event.source === window && event.data?.source === MSG_REMOVED) onFlaggedIds(event.data.ids);
 });
 
-readInitialProps();
-window.postMessage({ source: "pin-ai-blocker-ready" }, "*");
+// Ask the hook to resend anything it announced before this script loaded.
+window.postMessage({ source: MSG_READY }, "*");
