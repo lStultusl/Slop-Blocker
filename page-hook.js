@@ -1,38 +1,52 @@
-// Runs inside Pinterest's own page (MAIN), before any of its scripts.
-// Rremoves AI pins and ads from the data Pinterest receives, so they don't render.
+// Runs inside Pinterest's own page (the "MAIN" world), before any of its scripts.
+// Job: remove AI pins and ads from the data Pinterest receives, so they never render.
+// Needs defaults.js loaded before it (see manifest).
 
 (() => {
-  // Config
+  const PAB_DEFAULTS = { enabled: true, hideAI: true, hideAds: true, hideLoose: false, detector: false, threshold: 0.65 }; // keep in sync with defaults.js
+  // ---------- Config ----------
   const FIELD = "digital_media_source_type";
+  const AI_TYPES = new Set([11, 12, 16, 17, 18]); // the values Pinterest labels "AI modified"
+  const LOOSE_TYPES = new Set([13, 14, 15]);      // AI-related, but Pinterest doesn't label them
 
-  // The values Pinterest labels "AI modified"
-  const AI_TYPES = new Set([11, 12, 16, 17, 18]);
-  // Also drop promoted pins
-  const REMOVE_ADS = true;
+  const MSG_REMOVED = "pin-ai-blocker";           // hook -> content.js: "these pin IDs were removed"
+  const MSG_SETTINGS = "pin-ai-blocker-settings"; // content.js -> hook: current settings
+  const SETTINGS_MIRROR_KEY = "pinAiBlockerSettings";
 
-  // Hook to content.js telling it what IDs were removed
-  const MSG_REMOVED = "pin-ai-blocker";
-  // Content.js to hook to ensure it blocks pins upon loading.
-  const MSG_READY = "pin-ai-blocker-ready";
-  
-  // Saved, because JSON.parse is replaced below
-  const realParse = JSON.parse;
+  const realParse = JSON.parse;                   // saved, because JSON.parse is replaced below
   const removedIds = new Set();
+    const DEBUG = true; // temporary
 
-  // Decides what to remove.
+  // ---------- Settings ----------
+  // Start from the copy content.js mirrored into localStorage, so the very first
+  // batch of pins already follows your settings. Updates arrive by message.
+  const settings = { ...PAB_DEFAULTS };
+  try { Object.assign(settings, realParse(localStorage.getItem(SETTINGS_MIRROR_KEY) || "{}")); } catch {}
+
+  window.addEventListener("message", event => {
+    if (event.source === window && event.data?.source === MSG_SETTINGS) {
+      Object.assign(settings, event.data.settings);
+      reportHookState();
+    }
+  });
+
+  // ---------- Deciding what to remove ----------
   function shouldRemove(pin) {
-    if (!pin || typeof pin !== "object" || !pin.id) return false;
-    return AI_TYPES.has(pin[FIELD]) || (REMOVE_ADS && pin.is_promoted === true);
+    if (!settings.enabled || !pin || typeof pin !== "object" || !pin.id) return false;
+    const type = pin[FIELD];
+    return (settings.hideAI && AI_TYPES.has(type))
+        || (settings.hideLoose && LOOSE_TYPES.has(type))
+        || (settings.hideAds && pin.is_promoted === true);
   }
 
-  // Removing pins
+  // ---------- Removing it ----------
   // Walks any JSON structure. A matching pin inside a list is deleted from the list.
   // A matching pin outside a list (such as the one you opened) is only recorded.
   function strip(node, found) {
     if (!node || typeof node !== "object") return;
 
     if (Array.isArray(node)) {
-      for (let i = node.length - 1; i >= 0; i--) {
+      for (let i = node.length - 1; i >= 0; i--) { // backwards, so deleting is safe
         if (shouldRemove(node[i])) {
           found.push(String(node[i].id));
           node.splice(i, 1);
@@ -49,6 +63,7 @@
 
   // Cleans a parsed response in place. Returns true if it found anything.
   function clean(data) {
+    if (!settings.enabled) return false;
     const found = [];
     strip(data, found);
     announce(found);
@@ -59,10 +74,13 @@
   function announce(ids) {
     const fresh = ids.filter(id => !removedIds.has(id));
     fresh.forEach(id => removedIds.add(id));
-    if (fresh.length) window.postMessage({ source: MSG_REMOVED, ids: fresh }, "*");
+    if (fresh.length) {
+      window.postMessage({ source: MSG_REMOVED, ids: fresh }, "*");
+      reportHookState();
+    }
   }
 
-  // Hook 1: JSON.parse
+  // ---------- Hook 1: JSON.parse ----------
   // Catches the first batch of pins, which is embedded in the page and parsed by Pinterest's code.
   JSON.parse = function (text, reviver) {
     const data = realParse.call(this, text, reviver);
@@ -70,7 +88,7 @@
     return data;
   };
 
-  // Hook 2: XMLHttpRequest
+  // ---------- Hook 2: XMLHttpRequest ----------
   // Later batches (as you scroll) arrive as XHR responses.
   // Pinterest reads either .response or .responseText, so both are patched.
   function hookXhrProperty(prop) {
@@ -92,14 +110,12 @@
             const data = realParse(value);
             if (clean(data)) result = JSON.stringify(data);
           } else if (this.responseType === "json" && value && typeof value === "object") {
-            // already parsed, so it's edited in place
-            clean(value);
+            clean(value); // already parsed, so it's edited in place
           }
           processed.set(this, result);
           return result;
         } catch {
-          // on any problem, hand back the original
-          return value;
+          return value; // on any problem, hand back the original
         }
       }
     });
@@ -107,13 +123,13 @@
   hookXhrProperty("response");
   hookXhrProperty("responseText");
 
-  // Hook 3: fetch
+  // ---------- Hook 3: fetch ----------
   // Same idea for fetch: return a rewritten copy of the response.
   const realFetch = window.fetch;
   window.fetch = async function (...args) {
     const response = await realFetch.apply(this, args);
     try {
-      if (!response.url.includes("/resource/")) return response;
+      if (!settings.enabled || !response.url.includes("/resource/")) return response;
       const text = await response.clone().text();
       if (!text.includes(FIELD)) return response;
 
@@ -135,11 +151,12 @@
     }
   };
 
-  // Handshake with content.js
-  // content.js loads later than this script, so it asks for any IDs it missed.
-  window.addEventListener("message", event => {
-    if (event.source === window && event.data?.source === MSG_READY && removedIds.size) {
-      window.postMessage({ source: MSG_REMOVED, ids: [...removedIds] }, "*");
-    }
-  });
+  // ---------- Debug (temporary) ----------
+  function reportHookState() {
+    if (!DEBUG) return;
+    const { enabled, hideAI, hideAds, hideLoose } = settings;
+    document.documentElement?.setAttribute("data-pab-hook",
+      JSON.stringify({ enabled, hideAI, hideAds, hideLoose, removedSoFar: removedIds.size }));
+  }
+  reportHookState();
 })();

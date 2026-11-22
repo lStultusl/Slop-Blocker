@@ -2,7 +2,17 @@
   "manifest_version": 3,
   "name": "Pinterest Slop Blocker",
   "description": "Removes ads, AI-related, and AI-generated content from Pinterest.",
-  "version": "1.0.1",
+  "version": "1.2.1",
+  "permissions": ["offscreen", "storage" ],
+  "host_permissions": ["https://i.pinimg.com/*"],
+  "background": { "service_worker": "service-worker.js" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Pinterest AI Blocker"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
   "content_scripts": [
     {
       "matches": ["*://*.pinterest.com/*"],
@@ -14,7 +24,7 @@
       "matches": ["*://*.pinterest.com/*"],
       "js": ["content.js"],
       "css": ["content.css"],
-      "run_at": "document_idle"
+      "run_at": "document_start"
     }
   ]
 }

@@ -2,4 +2,34 @@
 /* display: none - completely removes the pins from the page
 or filter: blur(30px) - Adds a blur to the images
 !important - overrides Pinterest native styles */
-.ai-blocked { display: none !important; }
+
+/* Tiles for pins the hook removed, if any still render: out of the layout entirely. */
+.ai-blocked {
+  display: none !important;
+}
+
+/* Images the detector scores as AI-generated: blurred until you click. */
+.pab-blur {
+  filter: blur(40px) !important;
+}
+
+.pab-suspect {
+  cursor: pointer;
+  clip-path: inset(0 round 16px); /* stops the blur from spilling into neighboring tiles */
+}
+
+/* Optional score badges for tuning. Turn on from the Console with:
+   document.documentElement.setAttribute("data-pab-scores", "1")   */
+html[data-pab-scores] [data-pab-score]::after {
+  content: attr(data-pab-score);
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 10;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.8);
+  color: #fff;
+  font: 600 12px system-ui, sans-serif;
+  pointer-events: none;
+}
