@@ -3,14 +3,10 @@
 //   1. Pass the user's settings to page-hook.js (which can't read extension storage).
 //   2. Hide leftover tiles for pins the hook removed from the data.
 //   3. Optional detector: blur tiles whose image the Detectra model scores as AI-generated.
-// Needs defaults.js loaded before it (see manifest).
 
-document.documentElement.setAttribute("data-pab-content", "started");
-window.addEventListener("error", e => {
-  document.documentElement.setAttribute("data-pab-error", `${e.message} @ ${(e.filename || "").split("/").pop()}:${e.lineno}`);
-});
+// Keep in sync with defaults.js and page-hook.js (each script runs in its own context).
+const PAB_DEFAULTS = { enabled: true, hideAI: true, hideAds: true, hideLoose: false, detector: false, threshold: 0.65 };
 
-const PAB_DEFAULTS = { enabled: true, hideAI: true, hideAds: true, hideLoose: false, detector: false, threshold: 0.65 }; // keep in sync with defaults.js
 // ---------- Constants ----------
 const PIN_SELECTOR = '[data-test-id="pin"], [data-grid-item="true"]';
 const PIN_LINK = 'a[href*="/pin/"]';
@@ -22,6 +18,7 @@ const SETTINGS_MIRROR_KEY = "pinAiBlockerSettings"; // localStorage copy so the 
 const CACHE_KEY = "detectorCache";
 const CACHE_LIMIT = 4000;      // scores remembered
 const CLASSIFY_SIZE = "474x";  // pin image size sent to the model (Pinterest serves several)
+const CLASSIFY_TIMEOUT_MS = 30000;
 const MAX_PARALLEL = 2;        // images scored at once
 const NEAR_PX = 800;           // only score tiles this close to the screen
 const MIN_IMAGE_PX = 100;      // ignore small images (avatars, icons)
@@ -114,10 +111,11 @@ function isNear(tile) {
 // ---------- Part 2: the detector ----------
 const cache = new Map();    // pin key -> probability the image is AI-generated
 const failed = new Set();   // keys that errored this page load (not retried)
-const revealed = new Set(); // keys you clicked to reveal this session
+const revealed = new Set(); // keys you clicked to reveal; cleared when you move to another page
 const queue = [];
 const queued = new Set();
 let running = 0;
+let lastPath = location.pathname;
 
 function mark(tile, img, prob) {
   tile.classList.add("pab-suspect");
@@ -137,43 +135,32 @@ function applyScore(tile, img, key, prob) {
   tile.dataset.pabScore = prob.toFixed(2); // read by the optional score badges in content.css
 }
 
-const DEBUG = true; // temporary
-const stats = {
-  detectorOff: 0, alreadyHidden: 0, tooWide: 0, noImage: 0, openPin: 0,
-  cacheHit: 0, notNearYet: 0, alreadyQueuedOrFailed: 0, queued: 0,
-  jobsDropped: 0, jobsOk: 0, jobsFailed: 0, lastError: ""
-};
-const count = name => { stats[name]++; };
-
 // Decides what to do with one tile: show a cached verdict, or queue it for scoring.
 function consider(tile) {
-  if (!detectorOn()) return count("detectorOff");
-  if (!tile.isConnected || tile.classList.contains("ai-blocked")) return count("alreadyHidden");
-  if (tile.clientWidth > MAX_TILE_PX) return count("tooWide");
+  if (!detectorOn() || !tile.isConnected || tile.classList.contains("ai-blocked")) return;
+  if (tile.clientWidth > MAX_TILE_PX) return;
 
   const img = mainImageOf(tile);
-  if (!img) return count("noImage");
+  if (!img) return;
 
   const key = pinIdFromUrl(tile.querySelector(PIN_LINK)?.getAttribute("href")) || img.currentSrc || img.src;
-  if (key === pinIdFromUrl(location.pathname)) return count("openPin"); // never touch the pin you have open
+  if (key === pinIdFromUrl(location.pathname)) return; // never touch the pin you have open
 
   // Pinterest reuses tile elements for different pins, so reset if this one changed.
   if (tile.dataset.pabKey !== key) {
     unmark(tile);
-    tile.dataset.pabKey = key;
     delete tile.dataset.pabScore;
+    tile.dataset.pabKey = key;
   }
 
-  if (cache.has(key)) { count("cacheHit"); return applyScore(tile, img, key, cache.get(key)); }
-  if (!isNear(tile)) return count("notNearYet"); // scored later, when it scrolls close
-  if (queued.has(key) || failed.has(key)) return count("alreadyQueuedOrFailed");
+  if (cache.has(key)) return applyScore(tile, img, key, cache.get(key));
+  if (!isNear(tile)) return; // scored later, when it scrolls close
+  if (queued.has(key) || failed.has(key)) return;
 
   queued.add(key);
   queue.push({ tile, img, key });
-  count("queued");
   pump();
 }
-
 
 function pump() {
   while (running < MAX_PARALLEL && queue.length) {
@@ -189,7 +176,7 @@ function pump() {
 
 async function runJob({ tile, img, key }) {
   const stillWanted = detectorOn() && tile.isConnected && tile.dataset.pabKey === key && isNear(tile);
-  if (!stillWanted) return count("jobsDropped");
+  if (!stillWanted) return;
 
   const original = img.currentSrc || img.src;
   const resized = original.replace(/\/\d+x(?:\d+)?(?:_RS)?\//, `/${CLASSIFY_SIZE}/`);
@@ -197,12 +184,10 @@ async function runJob({ tile, img, key }) {
   let result = await classify(resized);
   if (result?.prob === undefined && resized !== original) result = await classify(original);
   if (result?.prob === undefined) {
-    stats.lastError = JSON.stringify(result ?? "no reply").slice(0, 200);
     failed.add(key);
-    return count("jobsFailed");
+    return;
   }
 
-  count("jobsOk");
   cache.set(key, Math.round(result.prob * 1000) / 1000);
   saveCacheSoon();
   if (tile.dataset.pabKey === key) applyScore(tile, img, key, cache.get(key));
@@ -213,7 +198,7 @@ async function classify(url) {
   try {
     return await Promise.race([
       chrome.runtime.sendMessage({ type: "classify", url }),
-      new Promise(resolve => setTimeout(() => resolve({ error: "timed out" }), 30000))
+      new Promise(resolve => setTimeout(() => resolve({ error: "timed out" }), CLASSIFY_TIMEOUT_MS))
     ]);
   } catch (err) {
     return { error: String(err) }; // for example, the extension was reloaded under this tab
@@ -281,6 +266,14 @@ function onDomChange(mutations) {
 
 function flushDirty() {
   flushScheduled = false;
+
+  // Moving to another page (opening a pin, going back) ends any reveals: they were temporary.
+  if (location.pathname !== lastPath) {
+    lastPath = location.pathname;
+    revealed.clear();
+    refreshDetector();
+  }
+
   const nodes = [...dirtyNodes];
   dirtyNodes.clear();
 
@@ -324,25 +317,3 @@ new MutationObserver(onDomChange).observe(document.documentElement, {
 Promise.all([loadSettings(), loadCache()]).then(() => {
   if (!reloadIfHookWasStale()) refreshDetector();
 });
-
-
-// ---------- Debug reporter (temporary) ----------
-if (DEBUG) {
-  setInterval(() => {
-    const tiles = [...document.querySelectorAll(PIN_SELECTOR)];
-    document.documentElement.dataset.pabDebug = JSON.stringify({
-      settings,
-      hookStartedWith,
-      tiles: tiles.length,
-      tilesWithImage: tiles.filter(t => mainImageOf(outerTile(t))).length,
-      blurred: document.querySelectorAll(".pab-suspect").length,
-      hidden: document.querySelectorAll(".ai-blocked").length,
-      cacheSize: cache.size,
-      recentScores: [...cache.values()].slice(-10),
-      queueLength: queue.length,
-      running,
-      failedCount: failed.size,
-      stats
-    });
-  }, 2000);
-}

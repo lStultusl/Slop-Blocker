@@ -1,9 +1,10 @@
 // Runs inside Pinterest's own page (the "MAIN" world), before any of its scripts.
 // Job: remove AI pins and ads from the data Pinterest receives, so they never render.
-// Needs defaults.js loaded before it (see manifest).
 
 (() => {
-  const PAB_DEFAULTS = { enabled: true, hideAI: true, hideAds: true, hideLoose: false, detector: false, threshold: 0.65 }; // keep in sync with defaults.js
+  // Keep in sync with defaults.js and content.js (each script runs in its own context).
+  const PAB_DEFAULTS = { enabled: true, hideAI: true, hideAds: true, hideLoose: false, detector: false, threshold: 0.65 };
+
   // ---------- Config ----------
   const FIELD = "digital_media_source_type";
   const AI_TYPES = new Set([11, 12, 16, 17, 18]); // the values Pinterest labels "AI modified"
@@ -15,7 +16,6 @@
 
   const realParse = JSON.parse;                   // saved, because JSON.parse is replaced below
   const removedIds = new Set();
-    const DEBUG = true; // temporary
 
   // ---------- Settings ----------
   // Start from the copy content.js mirrored into localStorage, so the very first
@@ -26,7 +26,6 @@
   window.addEventListener("message", event => {
     if (event.source === window && event.data?.source === MSG_SETTINGS) {
       Object.assign(settings, event.data.settings);
-      reportHookState();
     }
   });
 
@@ -74,10 +73,7 @@
   function announce(ids) {
     const fresh = ids.filter(id => !removedIds.has(id));
     fresh.forEach(id => removedIds.add(id));
-    if (fresh.length) {
-      window.postMessage({ source: MSG_REMOVED, ids: fresh }, "*");
-      reportHookState();
-    }
+    if (fresh.length) window.postMessage({ source: MSG_REMOVED, ids: fresh }, "*");
   }
 
   // ---------- Hook 1: JSON.parse ----------
@@ -150,13 +146,4 @@
       return response;
     }
   };
-
-  // ---------- Debug (temporary) ----------
-  function reportHookState() {
-    if (!DEBUG) return;
-    const { enabled, hideAI, hideAds, hideLoose } = settings;
-    document.documentElement?.setAttribute("data-pab-hook",
-      JSON.stringify({ enabled, hideAI, hideAds, hideLoose, removedSoFar: removedIds.size }));
-  }
-  reportHookState();
 })();
