@@ -83,6 +83,44 @@ function onRemovedIds(ids) {
   }
 }
 
+// ---------- Part 1b: hide ads by their "Sponsored" label ----------
+const AD_LABEL = /^(sponsored|promoted|promoted by)$/i;
+const adRefs = new Map();
+const visibleText = el => (el.textContent || "").replace(/[​-‍⁠﻿]/g, "").trim();
+
+function refIsAdLabel(ref) {
+  if (adRefs.has(ref)) return adRefs.get(ref);
+  const el = document.getElementById(ref);
+  const text = el ? visibleText(el) : "";
+  if (!text) return false;
+  const isAd = AD_LABEL.test(text);
+  adRefs.set(ref, isAd);
+  return isAd;
+}
+
+function isAdTile(tile) {
+  for (const use of tile.querySelectorAll("use")) {
+    const ref = (use.getAttribute("href") || use.getAttribute("xlink:href") || "").slice(1);
+    if (ref && refIsAdLabel(ref)) return true;
+  }
+  return false;
+}
+
+function checkAd(tile) {
+  const ad = settings.enabled && settings.hideAds && isAdTile(tile);
+  if (ad) {
+    tile.dataset.pabAd = "1";
+    tile.classList.add("ai-blocked");
+  } else if (tile.dataset.pabAd) {
+    delete tile.dataset.pabAd;
+    tile.classList.remove("ai-blocked");
+  }
+}
+
+function checkAllAds() {
+  document.querySelectorAll(PIN_SELECTOR).forEach(el => checkAd(outerTile(el)));
+}
+
 // ---------- Tile helpers ----------
 // A tile can be nested inside another matching element; always work on the outermost one.
 function outerTile(el) {
@@ -291,6 +329,7 @@ function flushDirty() {
     node.querySelectorAll(PIN_SELECTOR).forEach(el => tiles.add(outerTile(el)));
 
     for (const tile of tiles) {
+      checkAd(tile);
       io.observe(tile);
       consider(tile);
     }
@@ -315,5 +354,7 @@ new MutationObserver(onDomChange).observe(document.documentElement, {
 });
 
 Promise.all([loadSettings(), loadCache()]).then(() => {
-  if (!reloadIfHookWasStale()) refreshDetector();
+  if (reloadIfHookWasStale()) return;
+  checkAllAds();
+  refreshDetector();
 });

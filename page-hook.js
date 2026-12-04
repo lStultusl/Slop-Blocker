@@ -7,6 +7,8 @@
 
   // ---------- Config ----------
   const FIELD = "digital_media_source_type";
+  const RELEVANT = /digital_media_source_type|"is_?[pP]romoted"/;
+  const mightMatter = text => RELEVANT.test(text);
   const AI_TYPES = new Set([11, 12, 16, 17, 18]); // the values Pinterest labels "AI modified"
   const LOOSE_TYPES = new Set([13, 14, 15]);      // AI-related, but Pinterest doesn't label them
 
@@ -32,10 +34,11 @@
   // ---------- Deciding what to remove ----------
   function shouldRemove(pin) {
     if (!settings.enabled || !pin || typeof pin !== "object" || !pin.id) return false;
-    const type = pin[FIELD];
+    const type = pin[FIELD] ?? pin.digitalMediaSourceType;
+    const promoted = pin.is_promoted === true || pin.isPromoted === true;
     return (settings.hideAI && AI_TYPES.has(type))
         || (settings.hideLoose && LOOSE_TYPES.has(type))
-        || (settings.hideAds && pin.is_promoted === true);
+        || (settings.hideAds && promoted);
   }
 
   // ---------- Removing it ----------
@@ -80,7 +83,7 @@
   // Catches the first batch of pins, which is embedded in the page and parsed by Pinterest's code.
   JSON.parse = function (text, reviver) {
     const data = realParse.call(this, text, reviver);
-    try { if (typeof text === "string" && text.includes(FIELD)) clean(data); } catch {}
+    try { if (typeof text === "string" && mightMatter(text)) clean(data); } catch {}
     return data;
   };
 
@@ -102,7 +105,7 @@
           if (processed.has(this)) return processed.get(this);
 
           let result = value;
-          if (typeof value === "string" && value.includes(FIELD)) {
+          if (typeof value === "string" && mightMatter(value)) {
             const data = realParse(value);
             if (clean(data)) result = JSON.stringify(data);
           } else if (this.responseType === "json" && value && typeof value === "object") {
@@ -127,7 +130,7 @@
     try {
       if (!settings.enabled || !response.url.includes("/resource/")) return response;
       const text = await response.clone().text();
-      if (!text.includes(FIELD)) return response;
+      if (!mightMatter(text)) return response;
 
       const data = realParse(text);
       if (!clean(data)) return response;
